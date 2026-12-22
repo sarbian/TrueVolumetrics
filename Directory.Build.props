@@ -1,0 +1,16 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- The only place that holds the version: the DLLs, the .version file and the zip's name follow from it. -->
+    <Version>1.0.0</Version>
+    <!-- The same source gives the same DLLs, whatever the commit. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <!-- No path of this machine in the DLLs that are given out. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+
+</Project>

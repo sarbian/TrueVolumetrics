@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>8</LangVersion>
+    <Nullable>disable</Nullable>
+    <!-- Another install: -p:KspManaged=<its KSP_x64_Data\Managed> -->
+    <KspManaged Condition="'$(KspManaged)' == ''">D:\KSP\KSP_Dev\KSP_x64_Data\Managed</KspManaged>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TrueVolumetrics.Core\TrueVolumetrics.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="$(KspManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.AnimationModule.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.AudioModule.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.UIModule.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- A Release build ends with release\TrueVolumetrics-<version>.zip, which holds the GameData folder to install. It is put
+       together in obj from a list, so that nothing else can get in. -->
+  <Target Name="MakeReleaseZip" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <RepoFolder>$(MSBuildThisFileDirectory)..\..\</RepoFolder>
+      <StageFolder>$(MSBuildThisFileDirectory)obj\zip\</StageFolder>
+      <StagedMod>$(StageFolder)GameData\TrueVolumetrics\</StagedMod>
+      <VersionFile>$([System.IO.File]::ReadAllText('$(RepoFolder)GameData\TrueVolumetrics\TrueVolumetrics.version.in').Replace('@VERSION@', '$(Version)').TrimEnd())</VersionFile>
+      <!-- Without the lines that show a picture of the art folder, which is not in the zip, and the line ends after them
+           (all that is not a printable character). No backslash in the pattern: on Linux MSBuild can take it for a path.
+           Escaped, or a semicolon would split the text. -->
+      <Readme>$([System.IO.File]::ReadAllText('$(RepoFolder)README.md'))</Readme>
+      <Readme>$([MSBuild]::Escape($([System.Text.RegularExpressions.Regex]::Replace($(Readme), '(?m)^![[].*[(]art/.*[)][^!-~]*', '').TrimEnd())))</Readme>
+    </PropertyGroup>
+
+    <RemoveDir Directories="$(StageFolder)" />
+    <Copy SourceFiles="$(OutDir)TrueVolumetrics.dll;$(OutDir)TrueVolumetrics.Core.dll" DestinationFolder="$(StagedMod)Plugins" />
+    <Copy SourceFiles="$(RepoFolder)LICENSE" DestinationFolder="$(StagedMod)" />
+    <WriteLinesToFile File="$(StagedMod)README.md" Lines="$(Readme)" Overwrite="true" />
+    <WriteLinesToFile File="$(StagedMod)TrueVolumetrics.version" Lines="$(VersionFile)" Overwrite="true" />
+    <MakeDir Directories="$(RepoFolder)release" />
+    <ZipDirectory SourceDirectory="$(StageFolder)" DestinationFile="$(RepoFolder)release\TrueVolumetrics-$(Version).zip" Overwrite="true" />
+  </Target>
+
+</Project>

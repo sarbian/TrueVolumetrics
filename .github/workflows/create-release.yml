@@ -1,0 +1,129 @@
+name: create-release
+
+# Builds and tests the given version (build.yml), then commits the version bump, tags it and publishes a GitHub release
+# with the build zipped. Nothing is pushed or created unless the build and the tests pass.
+on:
+  workflow_dispatch:
+    inputs:
+      version-string:
+        type: string
+        required: true
+        description: 'Version in major.minor.patch format (e.g. 1.0.1); the tag is v<version>'
+      # GitHub's own "Use workflow from" branch picker always defaults to the repo's default branch, and that can not be
+      # changed from here. This input is what is actually built and released, regardless of it.
+      branch:
+        type: string
+        required: false
+        default: 'master'
+        description: 'Branch to release from'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # through the API: git ls-remote has no access to a private repository here, and would see neither branch nor tag
+      - name: Check version and branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version-string }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not in major.minor.patch format (e.g. 1.0.1)"
+            exit 1
+          fi
+          # every ref that starts with the name comes back: the exact one is looked for in the list
+          refs() { gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/$1" --jq '.[].ref'; }
+          branches=$(refs "heads/$BRANCH")
+          tags=$(refs "tags/v$VERSION")
+          if ! grep -qxF "refs/heads/$BRANCH" <<< "$branches"; then
+            echo "::error::Branch '$BRANCH' does not exist"
+            exit 1
+          fi
+          if grep -qxF "refs/tags/v$VERSION" <<< "$tags"; then
+            echo "::error::The tag v$VERSION already exists"
+            exit 1
+          fi
+
+  build:
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ inputs.version-string }}
+      ref: ${{ inputs.branch }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version-string }}
+      BRANCH: ${{ inputs.branch }}
+    steps:
+      # the commit the build job built, not the branch tip: a commit pushed during the build would be tagged without being
+      # in the zip. If the branch moved meanwhile, the push of the version commit below is refused and nothing is released.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+
+      - name: Download the build
+        uses: actions/download-artifact@v8
+        with:
+          name: TrueVolumetrics-${{ inputs.version-string }}
+          path: package
+
+      # Stop here, before anything is pushed, if the build did not come through as expected
+      - name: Create the release zip
+        run: |
+          test -f package/GameData/TrueVolumetrics/Plugins/TrueVolumetrics.dll
+          grep -qF "\"$VERSION\"" package/GameData/TrueVolumetrics/TrueVolumetrics.version
+          (cd package && zip -q -9 -r "$GITHUB_WORKSPACE/TrueVolumetrics-$VERSION.zip" GameData)
+          unzip -tq "TrueVolumetrics-$VERSION.zip"
+
+      - name: Commit version and create tag
+        run: |
+          # the same change the build job made before it built the zip
+          bash .github/scripts/stamp-release-version.sh "$VERSION"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- Directory.Build.props; then
+            echo "Directory.Build.props is already at $VERSION, nothing to commit"
+          else
+            git add Directory.Build.props
+            git commit -m "bump version to $VERSION"
+          fi
+          git tag -a "v$VERSION" -m "v$VERSION"
+
+      # These two steps are skipped when the workflow is run locally with act
+      - name: Push version and tag
+        if: ${{ !env.ACT }}
+        run: git push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/v$VERSION"
+
+      # If this step fails, the version and the tag are pushed already, and neither a re-run nor a new run gets past them.
+      # Publish by hand: download the artifact TrueVolumetrics-<version> of this run, which comes as a zip with GameData at its
+      # root or, with gh run download, as the folder to zip. Then:
+      #   gh release create v<version> --verify-tag --title v<version> --generate-notes TrueVolumetrics-<version>.zip
+      - name: Create GitHub release
+        if: ${{ !env.ACT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "v$VERSION"
+          --verify-tag
+          --title "v$VERSION"
+          --generate-notes
+          "TrueVolumetrics-$VERSION.zip"

@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.zip
+GameData/TrueVolumetrics/Plugins/
+GameData/TrueVolumetrics/PluginData/
+.superpowers/

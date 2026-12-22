@@ -1,0 +1,120 @@
+name: build
+
+# pull_request:   build, run the tests and upload the build as a workflow artifact (on the run's page)
+# push (master):  the same
+# workflow_call:  used by create-release.yml, which passes the version to release
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - '**/*.md'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+        default: ''
+        description: 'Version to build (major.minor.patch). Empty keeps the one from Directory.Build.props.'
+      ref:
+        type: string
+        required: false
+        default: ''
+        description: 'Git ref to build. Empty checks out the ref that triggered this run.'
+    # a called workflow passes on only the job outputs named here: create-release.yml checks out and tags this sha
+    outputs:
+      sha:
+        description: 'The commit built.'
+        value: ${{ jobs.build.outputs.sha }}
+
+concurrency:
+  # Only superseded PR builds get cancelled. Every push gets its own group so that each commit keeps its artifact.
+  group: build-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Mono, which runs the net48 tests, and the .NET SDK come with the job container, so nothing is installed here. Pinned by
+    # digest: the 26.04 tag is pushed again on each change of the image, so a release builds with the image this file names.
+    # To update: docker buildx imagetools inspect ghcr.io/sarbian/ksp-ci:26.04 (the index Digest)
+    container:
+      image: ghcr.io/sarbian/ksp-ci:26.04@sha256:06352f2a39f84475329292f36aabab7c189a820e55d50e297b60541cc66ab9a8
+      options: --user 1001:1001 # the image's unprivileged runner user, as on GitHub's hosted runners
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }} # the commit built, which create-release.yml tags
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Tool versions
+        run: |
+          mono --version | head -1
+          dotnet --version
+
+      # Compile-only KSP and Unity assemblies, for the references. The DLLs of the mod are all that is packaged, see Package.
+      - name: Download KSP Libs
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/ksp.zip https://github.com/KSPModdingLibs/KSPLibs/raw/main/KSP-1.12.5.zip
+          unzip -q /tmp/ksp.zip -d /tmp/ksp
+          test -f /tmp/ksp/KSP_x64_Data/Managed/Assembly-CSharp.dll
+
+      - name: Compute build metadata
+        id: meta
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "label=${VERSION:-${GITHUB_SHA::7}}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp version
+        if: ${{ inputs.version != '' }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/stamp-release-version.sh "$VERSION"
+
+      # The Release build ends with the zip to install, in release/
+      - name: Build
+        run: dotnet build TrueVolumetrics.sln -c Release -p:KspManaged=/tmp/ksp/KSP_x64_Data/Managed
+
+      - name: Test
+        run: dotnet test TrueVolumetrics.sln -c Release --no-build
+
+      # The zip's content, which must be these files and no other: no DLL of KSP or Unity
+      - name: Package
+        run: |
+          stage="$RUNNER_TEMP/package"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          unzip -q release/TrueVolumetrics-*.zip -d "$stage"
+
+          expected='GameData/TrueVolumetrics/LICENSE
+          GameData/TrueVolumetrics/Plugins/TrueVolumetrics.Core.dll
+          GameData/TrueVolumetrics/Plugins/TrueVolumetrics.dll
+          GameData/TrueVolumetrics/README.md
+          GameData/TrueVolumetrics/TrueVolumetrics.version'
+          if ! diff <(echo "$expected") <(cd "$stage" && find . -type f -printf '%P\n' | LC_ALL=C sort); then
+            echo "::error::The zip does not hold the files expected (< expected, > found)"
+            exit 1
+          fi
+          cat "$stage/GameData/TrueVolumetrics/TrueVolumetrics.version"
+
+      # GitHub downloads the artifact as TrueVolumetrics-<label>.zip, with the GameData folder at its root, as in a release
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: TrueVolumetrics-${{ steps.meta.outputs.label }}
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
